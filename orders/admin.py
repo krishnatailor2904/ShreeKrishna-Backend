@@ -1,3 +1,4 @@
+
 from django.contrib import admin
 from django.utils.html import format_html
 from django.utils.safestring import mark_safe
@@ -24,11 +25,13 @@ class OrderItemInline(admin.TabularInline):
     can_delete = False
 
 
-@admin.action(description="✅ Verify payment & confirm selected orders")
+@admin.action(description="✅ Verify UPI payment & confirm orders")
 def verify_and_confirm(modeladmin, request, queryset):
+    # COD orders must not be marked as paid through this action.
+    eligible = queryset.filter(payment_method="upi")
     count = 0
 
-    for order in queryset:
+    for order in eligible:
         order.payment_status = "verified"
         order.order_status = "confirmed"
         order.save()
@@ -38,7 +41,7 @@ def verify_and_confirm(modeladmin, request, queryset):
 
     modeladmin.message_user(
         request,
-        f"{count} order(s) confirmed and customer notified."
+        f"{count} UPI order(s) confirmed and customer notified."
     )
 
 
@@ -78,9 +81,32 @@ def mark_delivered(modeladmin, request, queryset):
 
 @admin.action(description="❌ Reject payment for selected orders")
 def reject_payment(modeladmin, request, queryset):
-    queryset.update(
+    eligible = queryset.filter(payment_method="upi")
+
+    count = eligible.update(
         payment_status="rejected",
         order_status="cancelled"
+    )
+
+    modeladmin.message_user(
+        request,
+        f"{count} UPI order(s) rejected."
+    )
+
+
+@admin.action(description="💵 Mark delivered COD orders as payment collected")
+def mark_cod_paid(modeladmin, request, queryset):
+    eligible = queryset.filter(
+        payment_method="cod",
+        order_status="delivered",
+        payment_status="cod_pending",
+    )
+
+    count = eligible.update(payment_status="verified")
+
+    modeladmin.message_user(
+        request,
+        f"{count} COD order(s) marked as payment collected."
     )
 
 
@@ -95,6 +121,7 @@ class OrderAdmin(admin.ModelAdmin):
         "product_preview",
         "engraving_summary",
         "total_amount",
+        "payment_method",
         "payment_status",
         "order_status",
         "screenshot_preview",
@@ -102,6 +129,7 @@ class OrderAdmin(admin.ModelAdmin):
     ]
 
     list_filter = [
+        "payment_method",
         "payment_status",
         "order_status",
         "created_at",
@@ -123,6 +151,7 @@ class OrderAdmin(admin.ModelAdmin):
         mark_shipped,
         mark_delivered,
         reject_payment,
+        mark_cod_paid,
     ]
 
     readonly_fields = [
@@ -145,9 +174,10 @@ class OrderAdmin(admin.ModelAdmin):
     def screenshot_preview(self, obj):
         if obj.payment_screenshot:
             return format_html(
-                '<a href="{0}" target="_blank">'
-                '<img src="{0}" style="height:50px;border-radius:6px;" />'
+                '<a href="{}" target="_blank">'
+                '<img src="{}" style="height:50px;border-radius:6px;" />'
                 '</a>',
+                obj.payment_screenshot.url,
                 obj.payment_screenshot.url,
             )
 
@@ -161,9 +191,7 @@ class OrderAdmin(admin.ModelAdmin):
         html = ""
 
         for item in items:
-
             if item.product and item.product.image:
-
                 html += f"""
                     <div style="
                         display:flex;
@@ -171,7 +199,6 @@ class OrderAdmin(admin.ModelAdmin):
                         gap:10px;
                         margin-bottom:8px;
                     ">
-
                         <img
                             src="{item.product.image.url}"
                             style="
@@ -183,20 +210,12 @@ class OrderAdmin(admin.ModelAdmin):
                                 background:#fff;
                             "
                         />
-
-                        <span>
-                            {item.product_name}
-                        </span>
-
+                        <span>{item.product_name}</span>
                     </div>
                 """
-
             else:
-
                 html += f"""
-                    <div>
-                        {item.product_name}
-                    </div>
+                    <div>{item.product_name}</div>
                 """
 
         return mark_safe(html) if html else "—"
@@ -207,9 +226,7 @@ class OrderAdmin(admin.ModelAdmin):
         parts = []
 
         for item in obj.items.all():
-
             if item.custom_name:
-
                 label = item.custom_name
 
                 if item.custom_subtitle:
@@ -220,7 +237,7 @@ class OrderAdmin(admin.ModelAdmin):
                 )
 
         return (
-            format_html("{}", "<br>".join(parts))
+            format_html("{}", mark_safe("<br>".join(parts)))
             if parts
             else "—"
         )
